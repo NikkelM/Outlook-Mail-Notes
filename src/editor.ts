@@ -1,8 +1,9 @@
 // Contains all logic regarding the note editor, such as setting up Quill and saving
 /* global document, Office, console, setTimeout, clearTimeout, setInterval */
 
-import Quill from "quill";
-var Delta = Quill.import("delta");
+import Quill, { Delta, type Range } from "quill";
+import Link from "quill/formats/link.js";
+import Clipboard from "quill/modules/clipboard.js";
 
 import { getSettings, getIdentifiers, officeCall } from "./officeData";
 import { getActiveContext, switchToContext, updateLastEditedNotice } from "./context";
@@ -34,25 +35,35 @@ export async function setupEditor(): Promise<void> {
 }
 
 function setupQuill(): void {
-  var Link = Quill.import("formats/link");
-  class MyLink extends Link {
-    static create(value) {
-      if (!value.startsWith("http://") && !value.startsWith("https://")) {
-        value = "http://" + value;
+  class NoteLink extends Link {
+    static sanitize(value: string): string {
+      if (typeof value !== "string" || !value.trim()) {
+        return this.SANITIZED_URL;
       }
-      const node = super.create(value);
-      return node;
+      const url = value.trim();
+      return super.sanitize(/^https?:\/\//i.test(url) ? url : "http://" + url);
     }
   }
-  Quill.register(MyLink, true);
+  Quill.register(NoteLink, true);
 
-  // All options that should be displayed in the editor toolbar
-  var toolbarOptions = [["bold", "italic", "underline", "strike"], ["link"], [{ list: "ordered" }, { list: "bullet" }]];
+  class NoteClipboard extends Clipboard {
+    onCopy(range: Range) {
+      // Avoid Quill's unpatched HTML exporter (GHSA-v3m3-f69x-jf25)
+      return { html: "", text: this.quill.getText(range) };
+    }
+  }
+  Quill.register("modules/clipboard", NoteClipboard, true);
 
   // Defines the Quill editor
   quill = new Quill("#noteInput", {
+    formats: ["bold", "italic", "underline", "strike", "link", "list", "indent"],
     modules: {
-      toolbar: toolbarOptions,
+      toolbar: [
+        ["bold", "italic", "underline", "strike"],
+        ["link"],
+        [{ list: "ordered" }, { list: "bullet" }],
+      ],
+      uploader: { mimetypes: [] },
     },
     placeholder:
       "Jot down some notes here - your changes are automatically saved.\nUse the toolbar above to style your text!",
@@ -98,10 +109,10 @@ async function displayInitialNote(): Promise<void> {
   });
 
   if (relevantNotes[0].note) {
-    await switchToContext(relevantNotes[0].context, quill, relevantNotes[0].id, settings);
+    await switchToContext(relevantNotes[0].context, relevantNotes[0].id, settings);
   } else {
     // The default context is the mail context
-    await switchToContext("mail", quill, mailId, settings);
+    await switchToContext("mail", mailId, settings);
   }
 
   const mail = relevantNotes.find((note) => note.context === "mail")?.note;

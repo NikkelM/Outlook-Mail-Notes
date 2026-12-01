@@ -1,8 +1,8 @@
 // Contains logic to handle context buttons
 /* global document, Office, navigator */
 
-import Quill from "quill";
-import { focusEditor } from "./editor";
+import type { Op } from "quill";
+import { focusEditor, quill } from "./editor";
 import { getIdentifiers, getSettings } from "./officeData";
 
 // Text element showing when the current note was last edited
@@ -29,7 +29,6 @@ export function getActiveContext(): string {
 
 export async function switchToContext(
   context: string,
-  quill?: Quill,
   itemId?: string,
   settings?: Office.RoamingSettings
 ): Promise<void> {
@@ -37,7 +36,7 @@ export async function switchToContext(
     return;
   }
   setActiveContext(context);
-  await loadNoteForContext(context, quill, itemId, settings);
+  await loadNoteForContext(context, itemId, settings);
 }
 
 function setActiveContext(context: string) {
@@ -57,13 +56,13 @@ function setActiveContext(context: string) {
   activeContext = context;
 }
 
-async function loadNoteForContext(context: string, quill?: Quill, itemId?: string, settings?: Office.RoamingSettings) {
+async function loadNoteForContext(
+  context: string,
+  itemId?: string,
+  settings?: Office.RoamingSettings
+) {
   if (!settings) {
     settings = getSettings();
-  }
-
-  if (!quill) {
-    quill = Quill.find(document.getElementById("noteInput"));
   }
 
   if (!itemId) {
@@ -85,8 +84,9 @@ async function loadNoteForContext(context: string, quill?: Quill, itemId?: strin
 
   const allNotes = await settings.get("notes");
 
-  const noteContents = allNotes[itemId]?.noteContents ?? null;
-  quill.setContents(noteContents);
+  const noteContents: { ops: Op[] } | undefined = allNotes[itemId]?.noteContents;
+  // Legacy notes can contain embeds that are no longer registered in the editor
+  quill.setContents(noteContents?.ops.filter((op) => typeof op.insert === "string") ?? []);
 
   updateLastEditedNotice(itemId, allNotes);
 
