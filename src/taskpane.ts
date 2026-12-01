@@ -18,7 +18,9 @@ Office.onReady(async (info) => {
 
     // Make sure the category master list is set up correctly
     // Users can manually delete categories, so we need to re-add them if necessary
-    await setupCategoryMasterList();
+    await setupCategoryMasterList().catch((error: unknown) => {
+      console.error("Preparing Outlook categories failed:", error);
+    });
 
     await setupApplicationSettings();
 

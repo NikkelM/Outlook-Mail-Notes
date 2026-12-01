@@ -4,7 +4,7 @@
 import Quill from "quill";
 var Delta = Quill.import("delta");
 
-import { getSettings, getIdentifiers } from "./officeData";
+import { getSettings, getIdentifiers, officeCall } from "./officeData";
 import { getActiveContext, switchToContext, updateLastEditedNotice } from "./context";
 
 export let quill: Quill;
@@ -284,29 +284,42 @@ export async function manageNoteCategories(mailNote: any, conversationNote: any,
   }
   const removeCategories = allCategoryNames.filter((category) => !addCategories.includes(category));
 
-  setItemCategories(addCategories, removeCategories);
+  await setItemCategories(Array.from(new Set(addCategories)), removeCategories);
 }
 
-function setItemCategories(addCategories: string[], removeCategories: string[]): void {
+async function setItemCategories(
+  addCategories: string[],
+  removeCategories: string[]
+): Promise<void> {
+  const categories = Office.context.mailbox.item.categories;
   if (removeCategories.length > 0) {
-    Office.context.mailbox.item.categories.removeAsync(removeCategories, function (asyncResult) {
-      if (asyncResult.status === Office.AsyncResultStatus.Failed) {
-        console.log("Removing category failed with error: " + asyncResult.error.message);
+    await officeCall<void>((callback) => categories.removeAsync(removeCategories, callback)).catch(
+      (error: unknown) => {
+        console.error("Removing Outlook categories failed:", error);
       }
-      if (addCategories.length > 0) {
-        Office.context.mailbox.item.categories.addAsync(addCategories, function (asyncResult) {
-          if (asyncResult.status === Office.AsyncResultStatus.Failed) {
-            console.log("Setting category failed with error: " + asyncResult.error.message);
-          }
-        });
-      }
-    });
-  } else if (addCategories.length > 0) {
-    Office.context.mailbox.item.categories.addAsync(addCategories, function (asyncResult) {
-      if (asyncResult.status === Office.AsyncResultStatus.Failed) {
-        console.log("Setting category failed with error: " + asyncResult.error.message);
-      }
-    });
+    );
+  }
+  if (addCategories.length === 0) {
+    return;
+  }
+
+  try {
+    await officeCall<void>((callback) => categories.addAsync(addCategories, callback));
+  } catch (error) {
+    console.error("Setting Outlook categories failed:", error);
+    const invalidCategory = error instanceof Error && error.name === "InvalidCategory";
+    if (!invalidCategory || addCategories.length === 1) {
+      return;
+    }
+
+    // One missing category must not prevent Outlook from applying the others
+    for (const name of addCategories) {
+      await officeCall<void>((callback) => categories.addAsync([name], callback)).catch(
+        (categoryError: unknown) => {
+          console.error("Setting Outlook category failed:", name, categoryError);
+        }
+      );
+    }
   }
 }
 

@@ -26,34 +26,52 @@ export function getSettings() {
   return Office.context.roamingSettings;
 }
 
-export async function setupCategoryMasterList() {
-  // Get the categories saved in settings
+export function officeCall<T>(
+  start: (callback: (result: Office.AsyncResult<T>) => void) => void
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    start((result) => {
+      if (result.status === Office.AsyncResultStatus.Succeeded) {
+        resolve(result.value);
+      } else {
+        const error = new Error(result.error.message);
+        error.name = result.error.name;
+        reject(error);
+      }
+    });
+  });
+}
+
+export async function getMasterCategories(): Promise<Office.CategoryDetails[]> {
+  const categories = await officeCall<Office.CategoryDetails[]>((callback) =>
+    Office.context.mailbox.masterCategories.getAsync(callback)
+  );
+  return categories ?? [];
+}
+
+export async function setupCategoryMasterList(): Promise<void> {
   const settings = getSettings();
-  let userAddInCategories = await settings.get("addinCategories");
-  // If there are no categories saved in settings, use the default categories
+  let userAddInCategories: Record<string, Office.CategoryDetails> = settings.get("addinCategories");
   if (!userAddInCategories) {
     settings.set("addinCategories", DEFAULT_ADDIN_CATEGORIES);
     settings.saveAsync();
     userAddInCategories = DEFAULT_ADDIN_CATEGORIES;
   }
 
-  // For each category, make sure it exists in the master list
-  const addinCategories = Object.values(userAddInCategories);
-  Office.context.mailbox.masterCategories.getAsync(function (asyncResult) {
-    const masterCategories = asyncResult.value;
-    // Add all categories that don't exist yet
-    let categoriesToAdd = [];
-    addinCategories.forEach((category: any) => {
-      if (
-        !masterCategories.find(
-          (masterCategory) =>
-            masterCategory.displayName === category.displayName && masterCategory.color === category.color
-        )
-      ) {
-        categoriesToAdd.push(category);
-      }
-    });
+  const masterCategories = await getMasterCategories();
+  const knownNames = new Set(masterCategories.map((category) => category.displayName));
+  const categoriesToAdd = Object.values(userAddInCategories).filter(({ displayName }) => {
+    if (knownNames.has(displayName)) {
+      return false;
+    }
 
-    Office.context.mailbox.masterCategories.addAsync(categoriesToAdd);
+    knownNames.add(displayName);
+    return true;
   });
+
+  if (categoriesToAdd.length > 0) {
+    await officeCall<void>((callback) =>
+      Office.context.mailbox.masterCategories.addAsync(categoriesToAdd, callback)
+    );
+  }
 }
