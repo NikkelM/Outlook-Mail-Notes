@@ -4,7 +4,11 @@
 import { ADDIN_VERSION } from "./version";
 import { CATEGORY_COLORS, IS_IE } from "./constants";
 import { focusEditor, manageNoteCategories } from "./editor";
-import { getSettings, getIdentifiers } from "./officeData";
+import { getSettings, getIdentifiers, getMasterCategories, officeCall } from "./officeData";
+
+type CategorySettings = Record<string, Office.CategoryDetails>;
+
+let updatingCategory = false;
 
 export async function setupApplicationSettings() {
   const settings = getSettings();
@@ -50,9 +54,10 @@ function setupSettingsButtonAndVersionNumber() {
 }
 
 function setupCategoryCustomization(settings: Office.RoamingSettings) {
+  const addinCategories: CategorySettings = settings.get("addinCategories");
   showRelevantCustomization(settings);
-  setupCategoryNameInputs(settings);
-  setupCategoryColorPicker(settings);
+  setupCategoryNameInputs(settings, addinCategories);
+  setupCategoryColorPicker(settings, addinCategories);
 }
 
 async function showRelevantCustomization(settings: Office.RoamingSettings) {
@@ -178,10 +183,12 @@ async function setupCategoryDropdowns(settings: Office.RoamingSettings) {
   });
 }
 
-async function setupCategoryNameInputs(settings: Office.RoamingSettings) {
+function setupCategoryNameInputs(
+  settings: Office.RoamingSettings,
+  addinCategories: CategorySettings
+) {
   // Get the category input elements
   const categoryInputs: NodeListOf<HTMLInputElement> = document.querySelectorAll(".category-input");
-  const addinCategories = await settings.get("addinCategories");
 
   categoryInputs.forEach((categoryInput) => {
     // The key in the settings object is the same as the id of the input minus the 'NameInput' suffix
@@ -192,26 +199,32 @@ async function setupCategoryNameInputs(settings: Office.RoamingSettings) {
 
     // If the user changes the category name input, update the master category list
     categoryInput.addEventListener("change", async function () {
-      // If the name was not changed, do nothing
-      if (categoryInput.value === addinCategories[inputId].displayName) {
+      const displayName = categoryInput.value.trim();
+      if (displayName === addinCategories[inputId].displayName) {
+        categoryInput.value = displayName;
         return;
       }
 
-      const newCategory = {
-        displayName: categoryInput.value,
-        color: addinCategories[inputId].color,
-      };
-      await updateMasterCategories(addinCategories[inputId], newCategory);
-
-      // Save the new name to the settings
-      addinCategories[inputId].displayName = categoryInput.value;
-      settings.set("addinCategories", addinCategories);
-      settings.saveAsync();
+      categoryInput.disabled = true;
+      try {
+        await updateCategorySetting(settings, addinCategories, inputId, {
+          displayName,
+          color: addinCategories[inputId].color,
+        });
+      } catch (error) {
+        console.error("Renaming Outlook category failed:", error);
+      } finally {
+        categoryInput.value = addinCategories[inputId].displayName;
+        categoryInput.disabled = false;
+      }
     });
   });
 }
 
-async function setupCategoryColorPicker(settings: Office.RoamingSettings) {
+function setupCategoryColorPicker(
+  settings: Office.RoamingSettings,
+  addinCategories: CategorySettings
+) {
   if (IS_IE) {
     console.log("Customizing category colours is not supported in Internet Explorer.");
     return;
@@ -219,7 +232,6 @@ async function setupCategoryColorPicker(settings: Office.RoamingSettings) {
 
   // Get the category input elements
   const categoryInputs: NodeListOf<HTMLInputElement> = document.querySelectorAll(".category-input");
-  const addinCategories = await settings.get("addinCategories");
 
   categoryInputs.forEach((categoryInput) => {
     // The key in the settings object is the same as the id of the input minus the 'NameInput' suffix
@@ -267,25 +279,22 @@ async function setupCategoryColorPicker(settings: Office.RoamingSettings) {
           return;
         }
 
-        // Update the background color of the button
+        colorPickerButton.disabled = true;
+        try {
+          await updateCategorySetting(settings, addinCategories, inputId, {
+            displayName: addinCategories[inputId].displayName,
+            color: color.preset,
+          });
+        } catch (error) {
+          console.error("Changing Outlook category color failed:", error);
+          return;
+        } finally {
+          colorPickerButton.disabled = false;
+        }
+
         colorPickerButton.style.backgroundColor = color.value;
-
-        // Change the active-color class
-        const activeColor = colorPickerGrid.querySelector(".active-color");
-        activeColor.classList.remove("active-color");
+        colorPickerGrid.querySelector(".active-color")?.classList.remove("active-color");
         colorPickerCell.classList.add("active-color");
-
-        // Update the master category list
-        const newCategory = {
-          displayName: addinCategories[inputId].displayName,
-          color: color.preset,
-        };
-        await updateMasterCategories(addinCategories[inputId], newCategory);
-
-        // Save the new color to the settings
-        addinCategories[inputId].color = color.preset;
-        settings.set("addinCategories", addinCategories);
-        settings.saveAsync();
       });
 
       colorPickerGrid.appendChild(colorPickerCell);
@@ -316,58 +325,80 @@ async function setupCategoryColorPicker(settings: Office.RoamingSettings) {
   });
 }
 
-async function updateMasterCategories(oldCategory: any, newCategory: any) {
-  // Only remove the master category if the names are different
-  const categoryToRemove = [oldCategory.displayName];
-  const categoryToAdd = [newCategory];
+async function updateCategorySetting(
+  settings: Office.RoamingSettings,
+  addinCategories: CategorySettings,
+  id: string,
+  newCategory: Office.CategoryDetails
+): Promise<void> {
+  if (!newCategory.displayName || newCategory.displayName.length > 255) {
+    throw new Error("Outlook category names must contain between 1 and 255 characters.");
+  }
+  if (updatingCategory) {
+    throw new Error("Another Outlook category update is in progress.");
+  }
 
-  Office.context.mailbox.item.categories.removeAsync(categoryToRemove, function () {
-    Office.context.mailbox.masterCategories.removeAsync(categoryToRemove, async function () {
-      const options: Office.AsyncContextOptions = {
-        asyncContext: [],
-      };
+  updatingCategory = true;
+  try {
+    const oldName = addinCategories[id].displayName;
+    const renamed = oldName !== newCategory.displayName;
+    const masterCategories = Office.context.mailbox.masterCategories;
+    const oldCategory = (await getMasterCategories()).find(
+      ({ displayName }) => displayName === oldName
+    );
+    const addToMasterList = (category: Office.CategoryDetails) =>
+      officeCall<void>((callback) => masterCategories.addAsync([category], callback));
 
-      while (
-        options.asyncContext.length === 0 ||
-        options.asyncContext.find(
-          (masterCategory) =>
-            masterCategory.displayName === oldCategory.displayName && masterCategory.color === oldCategory.color
-        )
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        Office.context.mailbox.masterCategories.getAsync(options, function (asyncResult) {
-          const newMasterCategories = asyncResult.value;
-          options.asyncContext = newMasterCategories;
+    // Outlook can only change a category's color by replacing its master-list entry
+    if (!renamed && oldCategory && oldCategory.color !== newCategory.color) {
+      await officeCall<void>((callback) => masterCategories.removeAsync([oldName], callback));
+      try {
+        await addToMasterList(newCategory);
+      } catch (error) {
+        await addToMasterList(oldCategory).catch((restoreError: unknown) => {
+          console.error("Restoring Outlook category failed:", restoreError);
         });
+        throw error;
       }
+    } else if (renamed || !oldCategory) {
+      await addToMasterList(newCategory);
+    }
 
-      Office.context.mailbox.masterCategories.addAsync(categoryToAdd, async function (asyncResult) {
-        if (asyncResult.status === Office.AsyncResultStatus.Failed) {
-          console.log("Adding master category failed with error: " + asyncResult.error.message);
+    const oldNameStillUsed = Object.entries(addinCategories).some(
+      ([key, category]) => key !== id && category.displayName === oldName
+    );
+    if (renamed && !oldNameStillUsed) {
+      try {
+        const itemCategories = Office.context.mailbox.item.categories;
+        const assigned = await officeCall<Office.CategoryDetails[]>((callback) =>
+          itemCategories.getAsync(callback)
+        );
+        if (assigned?.some(({ displayName }) => displayName === oldName)) {
+          await officeCall<void>((callback) => itemCategories.removeAsync([oldName], callback));
         }
-
-        const options: Office.AsyncContextOptions = {
-          asyncContext: [],
-        };
-        while (
-          !options.asyncContext.find(
-            (masterCategory) =>
-              masterCategory.displayName === newCategory.displayName && masterCategory.color === newCategory.color
-          )
-        ) {
-          await new Promise((resolve) => setTimeout(resolve, 5));
-          Office.context.mailbox.masterCategories.getAsync(options, async function (asyncResult) {
-            const newMasterCategories = asyncResult.value;
-            options.asyncContext = newMasterCategories;
-          });
+        if (oldCategory) {
+          await officeCall<void>((callback) => masterCategories.removeAsync([oldName], callback));
         }
+      } catch (error) {
+        console.error(
+          "The new Outlook category was created, but removing the old one failed:",
+          error
+        );
+      }
+    }
 
-        // Add the new category to the current item
-        const { mailId, senderId, conversationId } = getIdentifiers();
-        const settings = getSettings();
-        const allNotes = await settings.get("notes");
-        manageNoteCategories(allNotes[mailId], allNotes[conversationId], allNotes[senderId]);
-      });
+    addinCategories[id] = newCategory;
+    settings.set("addinCategories", addinCategories);
+    settings.saveAsync((result) => {
+      if (result.status === Office.AsyncResultStatus.Failed) {
+        console.error("Saving Outlook category settings failed:", result.error);
+      }
     });
-  });
+
+    const { mailId, senderId, conversationId } = getIdentifiers();
+    const allNotes = settings.get("notes");
+    await manageNoteCategories(allNotes[mailId], allNotes[conversationId], allNotes[senderId]);
+  } finally {
+    updatingCategory = false;
+  }
 }

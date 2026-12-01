@@ -44,7 +44,9 @@ In any case, always feel free to open an [issue](https://github.com/NikkelM/Outl
 
 - Clone the repository and navigate to the project folder.
 - Run `npm install` to install all required dependencies.
-- To start a development server, use `npm run watch`. To also automatically register the Add-In in your Outlook desktop client, use `npm start` instead.
+- Use `npm start` to run the local HTTPS `webpack` dev server at `https://localhost:3000/`.
+  You'll need to [sideload the Add-In manually](https://learn.microsoft.com/en-us/office/dev/add-ins/outlook/sideload-outlook-add-ins-for-testing#sideload-manually) to test it in Outlook, as `npm start` doesn't register it for you.
+  Open <https://aka.ms/olksideload>, go to _My add-ins_ > _Add a custom add-in_ > _Add from File_, and select the `manifest.xml` in the repository root - it points to your local server.
 
 ---
 

@@ -1,10 +1,14 @@
 # Changelog
 
-## v1.3.2
+## v1.3.3
 
 <!--Releasenotes start-->
 - This release includes security updates to dependencies.
 <!--Releasenotes end-->
+
+## v1.3.2
+
+- This release includes security updates to dependencies.
 
 ## v1.3.1
 

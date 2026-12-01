@@ -1,10 +1,11 @@
 // Contains all logic regarding the note editor, such as setting up Quill and saving
 /* global document, Office, console, setTimeout, clearTimeout, setInterval */
 
-import Quill from "quill";
-var Delta = Quill.import("delta");
+import Quill, { Delta, type Range } from "quill";
+import Link from "quill/formats/link.js";
+import Clipboard from "quill/modules/clipboard.js";
 
-import { getSettings, getIdentifiers } from "./officeData";
+import { getSettings, getIdentifiers, officeCall } from "./officeData";
 import { getActiveContext, switchToContext, updateLastEditedNotice } from "./context";
 
 export let quill: Quill;
@@ -34,25 +35,35 @@ export async function setupEditor(): Promise<void> {
 }
 
 function setupQuill(): void {
-  var Link = Quill.import("formats/link");
-  class MyLink extends Link {
-    static create(value) {
-      if (!value.startsWith("http://") && !value.startsWith("https://")) {
-        value = "http://" + value;
+  class NoteLink extends Link {
+    static sanitize(value: string): string {
+      if (typeof value !== "string" || !value.trim()) {
+        return this.SANITIZED_URL;
       }
-      const node = super.create(value);
-      return node;
+      const url = value.trim();
+      return super.sanitize(/^https?:\/\//i.test(url) ? url : "http://" + url);
     }
   }
-  Quill.register(MyLink, true);
+  Quill.register(NoteLink, true);
 
-  // All options that should be displayed in the editor toolbar
-  var toolbarOptions = [["bold", "italic", "underline", "strike"], ["link"], [{ list: "ordered" }, { list: "bullet" }]];
+  class NoteClipboard extends Clipboard {
+    onCopy(range: Range) {
+      // Avoid Quill's unpatched HTML exporter (GHSA-v3m3-f69x-jf25)
+      return { html: "", text: this.quill.getText(range) };
+    }
+  }
+  Quill.register("modules/clipboard", NoteClipboard, true);
 
   // Defines the Quill editor
   quill = new Quill("#noteInput", {
+    formats: ["bold", "italic", "underline", "strike", "link", "list", "indent"],
     modules: {
-      toolbar: toolbarOptions,
+      toolbar: [
+        ["bold", "italic", "underline", "strike"],
+        ["link"],
+        [{ list: "ordered" }, { list: "bullet" }],
+      ],
+      uploader: { mimetypes: [] },
     },
     placeholder:
       "Jot down some notes here - your changes are automatically saved.\nUse the toolbar above to style your text!",
@@ -98,10 +109,10 @@ async function displayInitialNote(): Promise<void> {
   });
 
   if (relevantNotes[0].note) {
-    await switchToContext(relevantNotes[0].context, quill, relevantNotes[0].id, settings);
+    await switchToContext(relevantNotes[0].context, relevantNotes[0].id, settings);
   } else {
     // The default context is the mail context
-    await switchToContext("mail", quill, mailId, settings);
+    await switchToContext("mail", mailId, settings);
   }
 
   const mail = relevantNotes.find((note) => note.context === "mail")?.note;
@@ -284,29 +295,42 @@ export async function manageNoteCategories(mailNote: any, conversationNote: any,
   }
   const removeCategories = allCategoryNames.filter((category) => !addCategories.includes(category));
 
-  setItemCategories(addCategories, removeCategories);
+  await setItemCategories(Array.from(new Set(addCategories)), removeCategories);
 }
 
-function setItemCategories(addCategories: string[], removeCategories: string[]): void {
+async function setItemCategories(
+  addCategories: string[],
+  removeCategories: string[]
+): Promise<void> {
+  const categories = Office.context.mailbox.item.categories;
   if (removeCategories.length > 0) {
-    Office.context.mailbox.item.categories.removeAsync(removeCategories, function (asyncResult) {
-      if (asyncResult.status === Office.AsyncResultStatus.Failed) {
-        console.log("Removing category failed with error: " + asyncResult.error.message);
+    await officeCall<void>((callback) => categories.removeAsync(removeCategories, callback)).catch(
+      (error: unknown) => {
+        console.error("Removing Outlook categories failed:", error);
       }
-      if (addCategories.length > 0) {
-        Office.context.mailbox.item.categories.addAsync(addCategories, function (asyncResult) {
-          if (asyncResult.status === Office.AsyncResultStatus.Failed) {
-            console.log("Setting category failed with error: " + asyncResult.error.message);
-          }
-        });
-      }
-    });
-  } else if (addCategories.length > 0) {
-    Office.context.mailbox.item.categories.addAsync(addCategories, function (asyncResult) {
-      if (asyncResult.status === Office.AsyncResultStatus.Failed) {
-        console.log("Setting category failed with error: " + asyncResult.error.message);
-      }
-    });
+    );
+  }
+  if (addCategories.length === 0) {
+    return;
+  }
+
+  try {
+    await officeCall<void>((callback) => categories.addAsync(addCategories, callback));
+  } catch (error) {
+    console.error("Setting Outlook categories failed:", error);
+    const invalidCategory = error instanceof Error && error.name === "InvalidCategory";
+    if (!invalidCategory || addCategories.length === 1) {
+      return;
+    }
+
+    // One missing category must not prevent Outlook from applying the others
+    for (const name of addCategories) {
+      await officeCall<void>((callback) => categories.addAsync([name], callback)).catch(
+        (categoryError: unknown) => {
+          console.error("Setting Outlook category failed:", name, categoryError);
+        }
+      );
+    }
   }
 }
 
